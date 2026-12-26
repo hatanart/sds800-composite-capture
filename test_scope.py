@@ -1,0 +1,114 @@
+"""The whole capture path against a simulated scope: settings, transfer, restore, page.
+Run: python test_scope.py"""
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+
+import numpy as np
+
+import test_analyse
+from version import VERSION
+
+GAIN, OFFSET, CPD, PROBE = .02, -.072, 7680.0, 10.0      # volts per division and offset without the probe
+START = {":TRIGger:TYPE": "EDGE", ":TRIGger:VIDeo:SOURce": "C1", ":TRIGger:VIDeo:STANdard": "PAL",
+         ":TRIGger:VIDeo:SYNC": "SELect", ":TRIGger:VIDeo:FIELd": "2", ":TRIGger:VIDeo:LINE": "25",
+         ":TRIGger:VIDeo:LEVel": "4.67E-02", ":TIMebase:SCALe": "1.00E-05", ":TIMebase:DELay": "3.83E-05",
+         ":ACQuire:MMANagement": "AUTO", ":ACQuire:MDEPth": "1M", ":CHANnel1:BWLimit": "FULL",
+         ":TRIGger:MODE": "NORMal", ":WAVeform:SOURce": "C2", ":WAVeform:STARt": "0", ":WAVeform:POINt": "0",
+         ":WAVeform:INTerval": "1", ":WAVeform:WIDTh": "BYTE"}
+
+
+class FakeScope:
+    def __init__(self, codes, model):
+        self.set, self.codes, self.model, self.stopped = dict(START), codes, model, False
+        self.srv = socket.create_server(("127.0.0.1", 0))
+        self.port = self.srv.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        c, _ = self.srv.accept()
+        for line in c.makefile("rb"):
+            a = self.answer(line.decode().strip())
+            if a is not None:
+                c.sendall(a + b"\n")
+
+    def answer(self, t):
+        block = lambda d: b"#9%09d" % len(d) + d + b"\n"
+        if t == "*IDN?": return f"Siglent Technologies,{self.model},SERIAL-SECRET,1.2.3".encode()
+        if t == ":TRIGger:STATus?": return b"Stop" if self.stopped else b"Trig'd"
+        if t == ":ACQuire:SRATe?": return b"5.00E+07" if self.set[":ACQuire:MDEPth"] == "10M" else b"5.00E+06"
+        if t == ":WAVeform:MAXPoint?": return b"5000000"
+        if t == ":WAVeform:PREamble?":
+            b = bytearray(346); b[:8] = b"WAVEDESC"
+            for f, o, x in (("h", 32, 1), ("i", 116, len(self.codes)), ("f", 156, GAIN), ("f", 160, OFFSET),
+                            ("f", 164, CPD), ("h", 172, 12), ("f", 176, 2e-8), ("d", 180, 0), ("f", 328, PROBE)):
+                struct.pack_into("<" + f, b, o, x)
+            return block(bytes(b))
+        if t == ":WAVeform:DATA?":
+            i, n = int(self.set[":WAVeform:STARt"]), int(self.set[":WAVeform:POINt"])
+            return block(self.codes[i:i + n].tobytes())
+        if t.endswith("?"): return self.set[t[:-1]].encode()
+        k, _, v = t.partition(" ")
+        if k == ":TRIGger:STOP": self.stopped = True
+        elif k == ":TRIGger:RUN": self.stopped = False
+        elif k == ":ACQuire:MDEPth" and self.stopped: pass          # as the real one: ignored
+        elif k == ":TRIGger:MODE" and v == "FTRIG": self.stopped = self.set[k] == "SINGle"
+        else:
+            self.set[k] = v
+            if k == ":TRIGger:MODE": self.stopped = False
+            if k == ":TRIGger:VIDeo:STANdard": self.set[":TRIGger:VIDeo:LEVel"] = "-1.00E-01"
+        return None
+
+
+def run(model, trigger):
+    v, _, _ = test_analyse.synth("nes-ntsc")
+    codes = (np.round((v / PROBE + OFFSET) * CPD / GAIN / 16) * 16).astype("<i2")
+    s = FakeScope(codes, model)
+    with tempfile.TemporaryDirectory() as d:
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "composite.py"),
+                            "capture", "x", "--host", "127.0.0.1", "--port", str(s.port), "--dir", d,
+                            "--trigger", trigger], capture_output=True, text=True, timeout=60)
+        bad = [] if p.returncode == 0 else [p.stderr[-600:]]
+        if not bad:
+            z = np.load(os.path.join(d, "x.npz")); m = json.loads(str(z["meta"]))
+            if len(z["raw"]) != len(codes) or (z["raw"] != codes).any(): bad.append("samples differ")
+            if abs(z["raw"] * m["gain"] + m["offset"] - v).max() > .001: bad.append("scaling")
+            text = open(os.path.join(d, "x.html")).read() + str(m) + p.stdout
+            if m.get("version") != VERSION or f"composite-capture {VERSION}" not in text: bad.append("version missing")
+            if "SERIAL-SECRET" in text: bad.append("serial number stored")
+            if "127.0.0.1" in text: bad.append("address stored")
+            if "settings restored and checked" not in p.stdout: bad.append("no restore message")
+        left = {k: (START[k], s.set[k]) for k in START if s.set[k] != START[k]}
+        if left: bad.append(f"left changed: {left}")
+        if ("WARNING: only tested" in p.stdout) != (model != "SDS824X HD"): bad.append("model warning")
+    print(model, trigger, "FAIL: " + "; ".join(bad) if bad else "ok")
+    return not bad
+
+
+def no_video():
+    """Records without video get an explanation and exit code 1, not a traceback."""
+    n, good = 2_000_000, True
+    wave = {"noise": np.random.default_rng(1).normal(0, 60, n), "flat": np.zeros(n),
+            "square 15 kHz": np.where(np.arange(n) * 15e3 / 50e6 % 1 < .5, 8000, -8000)}
+    for name, raw in wave.items():
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "x.npz")
+            np.savez(f, raw=raw.astype("<i2"), meta=json.dumps(dict(gain=1.25e-4, offset=0, dt=2e-8, probe=1, source="x")))
+            p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "composite.py"),
+                                "html", f], capture_output=True, text=True, timeout=60)
+        ok = p.returncode == 1 and "no composite video found" in p.stderr and "Traceback" not in p.stderr
+        print("no video,", name, "ok" if ok else "FAIL: " + p.stderr[-600:])
+        good &= ok
+    return good
+
+
+if __name__ == "__main__":
+    readme = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md")).read()
+    same = f"\nVersion {VERSION}\n" in readme
+    print("README version", "ok" if same else f"FAIL: not {VERSION}")
+    sys.exit(0 if all([same, no_video(), run("SDS824X HD", "free"), run("SDS1104X HD", "NTSC")]) else 1)
