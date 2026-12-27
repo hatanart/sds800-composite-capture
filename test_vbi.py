@@ -145,6 +145,7 @@ CASES = {
                    and not r["dips"]),
     "sag": ("nes-ntsc", None, sag, lambda r: r["drawn"][1]["always"] == "22-261"),
     "spike": ("nes-ntsc", None, spike, lambda r: note(r, "thin spike at 10.0") and r["drawn"][1]["always"] == "22-261"),
+    "rough carrier": ("pal-i", None, None, lambda r: r["colour"] == "PAL" and abs(r["burst_swing_deg"] - 90) < 1),
     "damaged": ("pal-i", novsync, None, lambda r: any("field lengths disagree" in w for w in r["warnings"])),
 }
 
@@ -154,7 +155,13 @@ def check(name):
     v, P, _ = synth(kind, pre=pre, post=post)
     if name == "cut sync":                                 # begin inside a vertical sync
         v = v[int((525 * P["H"] - 3333 + 3 * P["H"] + 70) * FS):]
-    r, _ = A.analyse(v, 1e-6 / FS)
+    coarse = A.coarse_carrier
+    if name == "rough carrier":                            # as from a VHS tape: the first estimate is 21 kHz off
+        A.coarse_carrier = lambda *x: (P["f"] - .0208, coarse(*x)[1])
+    try:
+        r, _ = A.analyse(v, 1e-6 / FS)
+    finally:
+        A.coarse_carrier = coarse
     bad = [] if good(r) else [f"notes {r['notes']} warnings {r['warnings']} data {r['data'][:3]} drawn {r['drawn']}"]
     if name not in ("damaged", "border", "thin porch"):
         if r["warnings"]: bad.append(f"warnings {r['warnings']}")

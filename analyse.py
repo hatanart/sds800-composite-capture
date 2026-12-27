@@ -184,10 +184,10 @@ def lock_carrier(v, fs, f0, falls, H, groups, a, b, std):
             err.append(np.angle(q.mean()))
     # Line-to-line phase leaves steps of one cycle per line (half a cycle with PAL switching). A burst
     # is too short to choose by itself; crystals are within some 100 ppm, so take the step nearest to
-    # a standard carrier, within reach of the coarse value.
+    # a standard carrier, within reach of the coarse value (which was 21 kHz off on a VHS tape).
     step = 1 / (2 * H) if pal else 1 / H
-    c = f0 + np.median(err) / (2 * np.pi * H) + step * np.arange(-2, 3)
-    c = c[abs(c - f0) < .012] if (abs(c - f0) < .012).any() else c[2:3]
+    c = f0 + np.median(err) / (2 * np.pi * H) + step * np.arange(-4, 5)
+    c = c[abs(c - f0) < .03]
     f = min(c, key=lambda x: min(abs(x - s["f"]) for s in SYSTEMS[std, pal].values()))
     for _ in range(2):                             # then over whole fields
         z = demod(v, fs, f, falls, a, b)

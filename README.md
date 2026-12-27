@@ -1,6 +1,6 @@
 # sds800-composite-capture
 
-Version 1.0.0
+Version 1.0.1
 
 Records 200 ms of composite video with a Siglent SDS824X HD oscilloscope and shows what the source
 really sends: timing, levels, colour burst, interlace, which lines carry a picture and where on the
@@ -27,7 +27,7 @@ Teletext from a broadcaster, played by a test pattern generator and decoded from
 
 *Sample: the top of page 321 of Yle's Teksti-TV, December 2026.*
 
-To try it yourself, download [docs/example.html](docs/example.html) and open it in a browser: point at the
+**[Open the example page](https://hatanart.github.io/sds800-composite-capture/example.html)** (3 MB) and try it: point at the
 frame to read levels, click or type a line number to see its waveform.
 
 ## How it works
@@ -137,6 +137,7 @@ limit. It puts them back, reads them again and says so. The waveform that was on
 - The colour decoder is simple: coloured fringes and dots at sharp edges come from it, not from the source.
 - The subcarrier is taken to be near a standard frequency.
 - Weak or badly distorted signals have had little testing.
+- VHS tape: timing, levels and colours work on the two captures tried, but teletext from the tape was not decoded.
 - **Tested on simulated signals only,** never on a real source: Macrovision-type AGC pulses and inverted
   bursts (colour stripes), and scrambled pictures with inverted video. Teletext, closed captions, WSS, CGMS-A and a picture
   with its horizontal sync removed have been captured from real test pattern generators.
