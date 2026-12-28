@@ -80,8 +80,12 @@ def parse_preamble(b):
                 probe=g("f", 328), bwlimit=g("h", 334))
 
 
-def read_waveform(sc, channel=1, progress=None):
-    """Read the whole record of a stopped scope. Returns raw int16 codes and the scaling."""
+LIMIT = 2044 * 16                # the highest code this scope sends; the lowest is one step further, -2045 * 16
+VIDEO = 1.25                     # volts from sync tip to the top of the strongest colour, with some room
+
+
+def read_waveform(sc, channel=1, progress=None, most=None):
+    """Read the record of a stopped scope, or its first `most` samples. Returns raw int16 codes and the scaling."""
     saved = {q: sc.ask(q + "?") for q in (":WAVeform:SOURce", ":WAVeform:STARt", ":WAVeform:POINt",
                                           ":WAVeform:INTerval", ":WAVeform:WIDTh")}
     try:
@@ -89,7 +93,7 @@ def read_waveform(sc, channel=1, progress=None):
                   ":WAVeform:STARt 0"):
             sc.cmd(c)
         p = parse_preamble(sc.block(":WAVeform:PREamble?"))
-        total = p["points"]
+        total = min(p["points"], most or p["points"])
         rate = float(sc.ask(":ACQuire:SRATe?"))
         tdiv = float(sc.ask(":TIMebase:SCALe?"))
         step = int(float(sc.ask(":WAVeform:MAXPoint?")))
@@ -138,11 +142,47 @@ def restore(sc, saved, level, mode, was):
     sc.cmd(":TRIGger:STOP" if was.lower() == "stop" else ":TRIGger:RUN")
 
 
+def fit(sc, channel):
+    """Move the channel's offset if composite video would not fit in the voltage range."""
+    name = f":CHANnel{channel}:OFFSet"
+    moved = False
+    for _ in range(4):
+        sc.cmd(":TRIGger:MODE SINGle")
+        time.sleep(0.2)
+        sc.cmd(":TRIGger:MODE FTRIG")
+        end = time.time() + 5
+        while sc.ask(":TRIGger:STATus?").lower() != "stop":
+            if time.time() > end:
+                raise TimeoutError("scope did not finish the look at the signal")
+            time.sleep(0.1)
+        raw, m = read_waveform(sc, channel, most=1_250_000)          # 25 ms: more than a field
+        lo, hi = int(raw.min()), int(raw.max())
+        low, high = lo <= -LIMIT, hi >= LIMIT
+        half, centre = LIMIT * m["gain"], m["offset"]
+        lo, hi = lo * m["gain"] + centre, hi * m["gain"] + centre
+        span = max(VIDEO, hi - lo)
+        if 2 * half < VIDEO or low and high or hi - lo > 1.9 * half:
+            print(f"WARNING: the signal does not fit in the {2 * half:.2f} V range. Is the probe factor right?", flush=True)
+            break
+        if not (low or high) and (hi - lo < .1 or lo + span <= centre + half):
+            if moved:
+                print(f"Channel offset moved to {-centre:.3f} V for this capture, so that the whole signal fits.", flush=True)
+            break
+        sc.cmd(f"{name} {-(hi - span / 2 if low else lo + span / 2):.3E}")
+        moved = True
+        time.sleep(0.5)
+    else:
+        print("WARNING: could not find a channel offset where the whole signal fits.", flush=True)
+    sc.cmd(":TRIGger:MODE AUTO")
+    sc.cmd(":TRIGger:RUN")
+
+
 def capture_frames(sc, channel=1, trigger="PAL", wait=5.0, progress=None, ready=None):
-    """20 ms/div, 10 Mpts, 20 MHz limit. trigger: PAL, NTSC or free (no trigger condition).
+    """200 mV/div, 20 ms/div, 10 Mpts, 20 MHz limit, channel on, offset moved if needed. trigger: PAL, NTSC or free (no trigger condition).
     ready: called when the scope is set up, just before the capture; it may wait for the user.
     Restores every setting it changed, also after an error."""
-    names = SETUP + [f":CHANnel{channel}:BWLimit"]
+    ch = f":CHANnel{channel}:"                   # put back in reverse order: the offset's range depends on V/div
+    names = [ch + "SWITch"] + SETUP + [ch + "BWLimit", ch + "OFFSet", ch + "SCALe"]
     saved = {q: sc.ask(q + "?") for q in names}
     level = sc.ask(LEVEL + "?")
     mode = sc.ask(":TRIGger:MODE?")
@@ -153,7 +193,9 @@ def capture_frames(sc, channel=1, trigger="PAL", wait=5.0, progress=None, ready=
             sc.cmd(":TRIGger:MODE AUTO")
             sc.cmd(":TRIGger:RUN")
             time.sleep(0.5)
-        sc.cmd(f":CHANnel{channel}:BWLimit 20M")
+        sc.cmd(ch + "SWITch ON")
+        sc.cmd(ch + "BWLimit 20M")
+        sc.cmd(ch + "SCALe 2.00E-01")            # a range of 1.7 V, with the probe factor included
         sc.cmd(":TIMebase:SCALe 2.00E-02")
         sc.cmd(":TIMebase:DELay 0.00E+00")
         time.sleep(0.5)
@@ -164,6 +206,7 @@ def capture_frames(sc, channel=1, trigger="PAL", wait=5.0, progress=None, ready=
         rate = float(sc.ask(":ACQuire:SRATe?"))
         if rate < 20e6:
             raise RuntimeError(f"scope chose {rate / 1e6:g} MSa/s, too slow for the burst")
+        fit(sc, channel)
         if trigger != "free":
             for c in ("TYPE VIDeo", f"VIDeo:SOURce C{channel}", f"VIDeo:STANdard {trigger}",
                       "VIDeo:SYNC SELect", "VIDeo:FIELd 1", "VIDeo:LINE 1", "VIDeo:LEVel " + level):

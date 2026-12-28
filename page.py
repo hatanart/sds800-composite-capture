@@ -278,7 +278,7 @@ def write(out, v, dt, m, r, t, checks, details, data, teletext=""):
                          + "".join(f"<p>{e(w[0].upper() + w[1:])}.</p>" for w in r["notes"]),
                          VBI=f"<h2>Data in the signal</h2><p class=q>Characters that cannot be printed and control codes are shown as [hex]. Repeats are left out.</p>{vbi}" if vbi else "", NAME=e(m["source"]), SUB=e(sub), META=e(meta),
                          OFF=e("Outside the standard: " + "; ".join(off) if off else "Everything checked is within the standard."),
-                         CLIP=(f"<p class=bad>▲ {m['clipped']} samples clipped by the scope: levels are not valid</p>" if m.get("clipped") else ""),
+                         CLIP=(f"<p class=bad>▲ {m['clipped'] / len(v):.2%} of the samples cut off by the scope's voltage range: levels are not valid</p>" if m.get("clipped") else ""),
                          ROWS=tr, DRAWN=e(drawn), DETAILS=e(details.strip()), FRAME=jpeg(lift), COMBFRAME=jpeg(lift2) if d["comb"] else "",
                          PICTURE=jpeg(crop, (960, 720)), COMBED=jpeg(crop2, (960, 720)) if d["comb"] else "", DATA=json.dumps(D),
                          WAVE=base64.b64encode(zlib.compress(np.diff(wave, axis=1, prepend=wave[:, :1] * 0).astype("<i2").tobytes(), 9)).decode()).items():

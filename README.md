@@ -1,6 +1,6 @@
 # sds800-composite-capture
 
-Version 1.1.0
+Version 1.1.1
 
 Records 200 ms of composite video with a Siglent SDS824X HD oscilloscope and shows what the source
 really sends: timing, levels, colour burst, interlace, which lines carry a picture and where on the
@@ -13,7 +13,7 @@ For every capture you get
 - a table in the terminal: measured, standard, result
 - an HTML page: the whole frame including sync, burst and vertical blanking, the waveform of any line,
   a vectorscope, the decoded colour picture and the same numbers. One file, works offline.
-- data carried in the signal, decoded roughly: teletext, closed captions, widescreen signalling (WSS) and CGMS-A
+- data carried in the signal, decoded roughly: teletext, closed captions, widescreen signalling (WSS), VPS, PDC and CGMS-A
 - the raw samples (`.npz`), so everything can be calculated again later
 
 Further down the same page: any line by number (it starts from the one with the most colour changes), the decoded
@@ -47,7 +47,7 @@ The scope knows nothing about the picture here. It records voltage, and everythi
    that gives the line numbers, the field rate and whether the source is interlaced.
 4. **Measure.** Levels, burst and picture edges on every line. The burst's frequency, and how its phase changes from
    line to line, tell the colour systems apart.
-5. **Decode.** Teletext, captions, WSS and CGMS-A are read from the blanking lines. The picture is drawn by putting the
+5. **Decode.** Teletext, captions, WSS, VPS, PDC and CGMS-A are read from the blanking lines. The picture is drawn by putting the
    lines under each other, with the voltage as brightness and the colour decoded against the burst.
 
 Having several frames makes it possible to compare fields. That shows, for example, a console whose every other field is
@@ -80,10 +80,9 @@ measured. It is not used in any calculation. The probe factor is: it is read fro
 
 ## Use
 
-Connect the signal to **channel 1** and turn the channel on. For another channel, add for example `--channel 2` to
-`capture` or `read`. Set the channel's vertical scale so that the whole signal fits on the screen, and its probe factor
-to match how it is connected: 1X for a direct cable, 10X for a x10 probe. A wrong factor makes every level ten times too
-high or low. Then:
+Connect the signal to **channel 1** and set its probe factor. For another channel, add for example `--channel 2` to
+`capture` or `read`. The probe factor has to match how the signal is connected: 1X for a direct cable, 10X for a x10
+probe. A wrong factor makes every level ten times too high or low. Then:
 
 ```
 .venv/bin/python composite.py capture my-console --notes "title screen"
@@ -95,12 +94,13 @@ high or low. Then:
 To catch a certain moment, add `--wait`: the scope is set up first, and the capture starts when you press Enter. The
 script says when the signal has been captured, and only then reads it from the scope.
 
-`capture` needs no trigger settings. `--trigger PAL` or `--trigger NTSC` starts at field 1, line 1; if that
-does not fire within 5 seconds the script captures anyway. `read` fetches what a stopped scope already
-holds; it needs a sample rate of 20 MSa/s or more and a record of several fields.
+`capture` sets everything else itself: V/div, offset, time base, memory and trigger. `--trigger PAL` or `--trigger
+NTSC` starts at field 1, line 1; if that does not fire within 5 seconds the script captures anyway. `read` fetches
+what a stopped scope already holds; it needs a sample rate of 20 MSa/s or more and a record of several fields.
 
-**`capture` changes scope settings for a few seconds:** time base, memory depth, trigger and bandwidth
-limit. It puts them back, reads them again and says so. The waveform that was on the screen is lost.
+**`capture` changes scope settings for a few seconds:** time base, memory depth, trigger, and the channel's V/div,
+offset, bandwidth limit and on/off. It puts them back, reads them again and says so. The waveform that was on the
+screen is lost.
 
 ## Reading the numbers
 
@@ -159,7 +159,7 @@ limit. It puts them back, reads them again and says so. The waveform that was on
   pulse, as a TV does. The recorder's own vertical sync, one long pulse when paused or winding, is recognised and noted on
   the page. Teletext from the tape was not decoded.
 - **Tested on simulated signals only,** never on a real source: Macrovision-type AGC pulses and inverted
-  bursts (colour stripes), and scrambled pictures with inverted video. Teletext, closed captions, WSS, CGMS-A and a picture
+  bursts (colour stripes), and scrambled pictures with inverted video. Teletext, closed captions, WSS, VPS, PDC, CGMS-A and a picture
   with its horizontal sync removed have been captured from real test pattern generators.
 
 ## Tests

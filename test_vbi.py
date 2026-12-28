@@ -36,6 +36,39 @@ def wss(v, x, n, ln, burst):
         .2, 11.0, .5)
 
 
+def vps(codes):                                            # the first frame is cut, so four are seen
+    def f(v, x, n, ln, burst):
+        v[(n == 16) & (x > 9)] = 0
+        for k in range(5):
+            pil = 15 << 11 | 32 - k << 6 | 63 if codes else 28 << 15 | 12 << 11 | 21 << 6
+            b = [0, 0, 0x4F] + [0] * 5 + [pil >> 14, pil >> 6 & 255, (pil & 63) << 2 | 1, 0x81, 0]
+            if not codes: assert bytes(b).hex() == "00004f00000000003995018100"      # as measured from a generator
+            bits = [c for y in b for i in range(8) for c in ((1, 0) if y >> 7 - i & 1 else (0, 1))]
+            put(v, x, np.where(ln // 625 == k, n, 0), 16, list(vbi.VPS_HEAD) + bits, .2, 12.5, .5)
+    return f
+
+
+PDC = bytes.fromhex("49 15 15 EA EA EA 5E 15 38 64 A1 C7 C7 8C 15 D0 02 D0 15 15")       # received from a video recorder
+
+
+def pdc(v, x, n, ln, burst):                               # packet 8/30 format 2; the first frame is not seen
+    v[(n == 10) & (x > 9)] = 0
+    codes = [[ham[int(c, 16)] for c in s] for s in ("06408FFFB1800", "06408F7FB1800")]           # timer, stop
+    for k, d in enumerate([PDC, PDC[:7] + bytes(codes[0]), PDC[:7] + bytes(codes[1]), PDC, b"\x15" + PDC[1:]]):
+        d = [ham[0], ham[15], *d] + [odd(32)] * 20         # the last one is format 1, which is not PDC
+        d[12] ^= 4                                         # one wrong bit: Hamming has to repair it
+        put(v, x, np.where(ln // 625 == k, n, 0), 10, sum(map(byte, [0x55, 0x55, 0x27] + d), []), vbi.TTX_T, 10.3, .462)
+
+
+def vps_good(want):
+    def f(r):
+        d = [d for d in r["data"] if d["kind"] == "VPS"]
+        return ({(d["line"], d["title"], d["text"]) for d in d} == {(16, "network 601", w + "; mono, no programme type") for w in want}
+                and all(not d["errors"] and abs(d["start_us"] - 12.5) < .1 and abs(d["level_mV"] - 500) < 15 for d in d)
+                and r["drawn"][1]["always"] == "23-309")
+    return f
+
+
 def captions(v, x, n, ln, burst):
     T = 63.5556 / 32
     v[((n == 21) | (n == 284)) & (x > 9)] = 0
@@ -130,6 +163,11 @@ CASES = {
         (333, "magazine 1, row 2", "ROW TWO".ljust(40))} and r["drawn"][1]["always"] == "23-309"),
     "wss": ("pal-i", None, wss, lambda r: {t for _, _, t in items(r, "WSS")} == {
         "16:9 letterbox, centre; film mode, teletext subtitles, copyright asserted, subtitles inside the picture"}),
+    "vps": ("pal-i", None, vps(False), vps_good(["programme of 28.12. at 21:00"])),
+    "pdc": ("pal-i", None, pdc, lambda r: items(r, "PDC") == {
+        (10, "network 2601", s + "; mono, no programme type")
+        for s in ("timer: use the clock", "stop recording", "programme of 28.12. at 21:00")}),
+    "vps codes": ("pal-i", None, vps(True), vps_good(vbi.LABEL_CODES.values())),
     "captions": ("ntsc-i", None, captions, lambda r: {(l, t) for l, _, t in items(r, "closed captions")} == {
         (21, "[14 25 RU2]"), (21, "Hi")}),
     "cgms": ("ntsc-i", None, cgms, lambda r: items(r, "CGMS-A") == {

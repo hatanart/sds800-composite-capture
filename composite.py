@@ -20,6 +20,7 @@ import sys
 import numpy as np
 
 import analyse as A
+import scope
 import ttx
 from version import NAME, VERSION
 
@@ -35,6 +36,12 @@ def settings():
         return json.load(f)
 
 
+def clipped(raw):
+    """Samples at the ends of the scope's range; 0 for less than 0.01 %, a few noise peaks."""
+    n = int(np.count_nonzero(raw >= scope.LIMIT) + np.count_nonzero(raw <= -scope.LIMIT))
+    return n if n > 1e-4 * len(raw) else 0
+
+
 def load(path):
     if path.lower().endswith(".csv"):
         rows = open(path).read().splitlines()
@@ -43,7 +50,9 @@ def load(path):
         return d[:, 1], (d[-1, 0] - d[0, 0]) / (len(d) - 1), dict(source=os.path.basename(path), notes="scope CSV")
     z = np.load(path)
     m = json.loads(str(z["meta"]))
-    return z["raw"].astype(np.float32) * m["gain"] + m["offset"], m["dt"], m
+    raw = z["raw"]
+    m["clipped"] = clipped(raw)                  # counted again: up to 1.1.0 the saved number was too low
+    return raw.astype(np.float32) * m["gain"] + m["offset"], m["dt"], m
 
 
 def draw(head, rows):
@@ -60,8 +69,8 @@ def draw(head, rows):
     bar("└", "┴", "┘")
 
 
-def data_text(r, kinds=("WSS", "CGMS-A", "teletext", "closed captions")):
-    """Decoded teletext, captions and WSS, repeats left out."""
+def data_text(r, kinds=("WSS", "VPS", "PDC", "CGMS-A", "teletext", "closed captions")):
+    """Decoded teletext, captions, WSS, VPS and PDC, repeats left out."""
     out, seen = [], set()
     for kind in kinds:
         it = [d for d in r["data"] if d["kind"] == kind]
@@ -100,7 +109,7 @@ def report(path, data=None):
     if "termination" in m:
         print(f"termination {m['termination']}, probe x{m['probe']:g}, trigger {m.get('trigger')}")
     if m.get("clipped"):
-        print(f"WARNING: {m['clipped']} samples at the end of the ADC range: levels are not valid")
+        print(f"WARNING: {m['clipped'] / len(v):.2%} of the samples cut off by the scope's voltage range: levels are not valid")
     print(f"{r['standard']} timing, {r['colour'] if 'colour' in r else 'burst found, type not determined'}; "
           f"{r['lines_measured']} lines measured\n")
     for w in r["warnings"]:
@@ -185,7 +194,7 @@ def html(path):
     with contextlib.redirect_stdout(buf):
         report(path, data)
     page.write(out, v, dt, m, r, t, A.checks(r), buf.getvalue().split("\n\n")[-1],
-               "\n".join(data_text(r, ("WSS", "CGMS-A", "closed captions"))).strip(),
+               "\n".join(data_text(r, ("WSS", "VPS", "PDC", "CGMS-A", "closed captions"))).strip(),
                "\n".join(data_text(r, ("teletext",))).strip())
     print(f"\npage: {os.path.abspath(out)}")
 
@@ -195,9 +204,8 @@ def save(name, raw, meta, args):
     path = os.path.join(args.dir, name + ".npz")
     if os.path.exists(path) and not args.force:
         sys.exit(f"{path} exists: use another name or --force")
-    lim = 2047 * 16
     meta.update(source=name, time=datetime.datetime.now().isoformat(timespec="seconds"), notes=args.notes,
-                termination=args.termination, clipped=int((abs(raw.astype(np.int32)) >= lim).sum()))
+                termination=args.termination, clipped=clipped(raw))
     np.savez_compressed(path, raw=raw, meta=json.dumps(meta))
     print(f"saved {path} ({os.path.getsize(path) / 1e6:.1f} MB)")
     return path
@@ -247,7 +255,6 @@ def main():
     if missing:
         sys.exit("file not found: " + ", ".join(missing))
     if a.what in ("capture", "read"):
-        import scope
         if os.path.exists(os.path.join(a.dir, a.name + ".npz")) and not a.force:
             sys.exit("that name is already captured: use another name or --force")
         if not a.host:

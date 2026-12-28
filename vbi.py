@@ -1,4 +1,4 @@
-"""Data carried on lines of the signal: teletext (625 lines), closed captions (525), WSS (625).
+"""Data carried on lines of the signal: teletext, WSS and VPS (625 lines), closed captions and CGMS-A (525).
 
 Every line is sampled as seen from its own sync edge: x in us, y in volts from blanking.
 """
@@ -81,6 +81,40 @@ def pack(bits):
     return [int(sum(int(b) << i for i, b in enumerate(bits[k:k + 8]))) for k in range(0, len(bits), 8)]
 
 
+LABEL_CODES = {31: "timer: use the clock", 30: "stop recording", 29: "interruption", 28: "continue"}
+
+
+def label(b, sound):
+    """The programme label for video recorders, the same 5 bytes in VPS and PDC: (network, text)."""
+    day, month, hour, minute = (b[0] & 63) >> 1, (b[0] & 1) << 3 | b[1] >> 5, b[1] & 31, b[2] >> 2
+    if day == 0 and month == 15:
+        what = LABEL_CODES.get(hour, f"unknown code {hour}") if minute == 63 else f"unknown code {hour}:{minute}"
+    elif 1 <= day <= 31 and 1 <= month <= 12 and hour < 24 and minute < 60:
+        what = f"programme of {day}.{month}. at {hour:02d}:{minute:02d}"
+    else:
+        what = f"impossible date: day {day}, month {month}, {hour:02d}:{minute:02d}"
+    kind = f"programme type {b[4]:02X}" if b[4] not in (0, 255) else "no programme type"
+    return ((b[2] & 3) << 10 | (b[3] & 0xC0) << 2 | b[0] & 0xC0 | b[3] & 63,
+            f"{what}; {('sound not stated', 'mono', 'stereo', 'two languages')[sound]}, {kind}")
+
+
+def pdc(data):
+    """PDC in teletext packet 8/30 format 2: 13 Hamming 8/4 bytes, first bit sent = highest bit here."""
+    if hamming84(data[2]) not in (2, 3):
+        return None
+    h = [hamming84(x) for x in data[9:22]]
+    if None in h:
+        return dict(kind="PDC", title="damaged", text=" ".join(f"{x:02X}" for x in data[9:22]), errors=h.count(None))
+    r = [int(f"{x:04b}"[::-1], 2) for x in h]
+    b = [r[i] << 4 | r[i + 1] for i in range(1, 13, 2)]
+    cni, what = label(b[1:], b[0] >> 6)
+    if r[0] >> 2:
+        what += f", label channel {r[0] >> 2}"
+    if r[0] & 1:
+        what += ", prepare to record"
+    return dict(kind="PDC", title=f"network {(b[0] & 15) << 12 | cni:04X}", text=what, errors=0)
+
+
 def teletext(line):
     f = find(line, TTX_T, TTX_HEAD, 9.0, 13.0)
     if not f:
@@ -109,6 +143,8 @@ def teletext(line):
         return dict(r, title=f"magazine {mag}, row {row}", text=s, errors=bad)
     if row == 26:                                               # characters outside the basic set
         r.update(mag=mag, row=26, triplets=[hamming2418(data[k:k + 3]) for k in range(3, 42, 3)])
+    if row == 30 and mag == 8 and (p := pdc(data)):
+        r["pdc"] = p
     note = {30: "broadcast service data" if mag == 8 else "data"}.get(row, "links and enhancements" if row < 30 else "data")
     return dict(r, title=f"magazine {mag}, packet {row} ({note})", text=" ".join(f"{x:02X}" for x in data[2:]), errors=0)
 
@@ -210,6 +246,27 @@ def wss(line):
                 level_mV=float((hi - lo) * 1e3), start_us=float(t - WSS_T / 2))
 
 
+VPS_HEAD = bits_of("1010101010101010 1000101010011001")            # run-in and start code
+
+
+def vps(line):
+    """Programme start for video recorders on line 16: 13 bytes, each bit sent as 10 or 01."""
+    f = find(line, WSS_T, VPS_HEAD, 12.0, 13.2)
+    if not f:
+        return None
+    t, lo, hi = f
+    y = line(t + (len(VPS_HEAD) + np.arange(208)) * WSS_T) > (lo + hi) / 2
+    bad = int((y[::2] == y[1::2]).sum())
+    k = np.flatnonzero(y[1:] == y[:-1])                          # level from the wide pulses: narrow ones come out weaker
+    wide = line(t + (len(VPS_HEAD) + k + .5) * WSS_T)
+    if y[k].any() and not y[k].all():
+        lo, hi = np.median(wide[~y[k]]), np.median(wide[y[k]])
+    b = [int(x) for x in np.packbits(y[::2])]
+    cni, what = label(b[8:13], b[2] >> 6)
+    return dict(kind="VPS", title=f"network {cni:03X}", text=what, errors=bad,
+                raw=" ".join(f"{x:02X}" for x in b), level_mV=float((hi - lo) * 1e3), start_us=float(t - WSS_T / 2))
+
+
 def pulses(fall, width, p, H, fs, fine, blank):
     """Extra sync-like pulses inside a line, each followed by a high level: (count, level in mV)."""
     m = (fall > p + 7.5 * fs) & (fall < p + (H - 4) * fs) & (width < 3.4)
@@ -242,7 +299,7 @@ def scan(v, fs, H, std, fld, num, fa, blank, fall, width, fine):
             continue
         got = None
         if std == "625/50":
-            got = wss(line) if n in (23, 24) else teletext(line)
+            got = wss(line) if n in (23, 24) else n == 16 and vps(line) or teletext(line)
         elif n in (20, 21, 22, 283, 284, 285):
             got = cgms(line) if n in (20, 283) else None
             if got and got["errors"] and n == 283:               # can be picture
@@ -250,6 +307,9 @@ def scan(v, fs, H, std, fld, num, fa, blank, fall, width, fine):
             if not got and n > 20:
                 got = captions(line, H)
         if got:
+            more = got.pop("pdc", None)
+            if more:
+                items.append(dict(more, level_mV=got["level_mV"], start_us=got["start_us"], field=int(fld[q]), line=n))
             kind[q] = got["kind"]
             items.append(dict(got, field=int(fld[q]), line=n))
     return kind, items
