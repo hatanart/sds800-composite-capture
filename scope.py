@@ -138,8 +138,9 @@ def restore(sc, saved, level, mode, was):
     sc.cmd(":TRIGger:STOP" if was.lower() == "stop" else ":TRIGger:RUN")
 
 
-def capture_frames(sc, channel=1, trigger="PAL", wait=5.0, progress=None):
+def capture_frames(sc, channel=1, trigger="PAL", wait=5.0, progress=None, ready=None):
     """20 ms/div, 10 Mpts, 20 MHz limit. trigger: PAL, NTSC or free (no trigger condition).
+    ready: called when the scope is set up, just before the capture; it may wait for the user.
     Restores every setting it changed, also after an error."""
     names = SETUP + [f":CHANnel{channel}:BWLimit"]
     saved = {q: sc.ask(q + "?") for q in names}
@@ -168,6 +169,9 @@ def capture_frames(sc, channel=1, trigger="PAL", wait=5.0, progress=None):
                       "VIDeo:SYNC SELect", "VIDeo:FIELd 1", "VIDeo:LINE 1", "VIDeo:LEVel " + level):
                 sc.cmd(":TRIGger:" + c)
         time.sleep(0.3)
+        if ready:
+            ready()
+        print("Capturing now ...", flush=True)
         sc.cmd(":TRIGger:MODE SINGle")           # a forced trigger only stops the scope from here
         if trigger == "free":
             time.sleep(0.2)
@@ -182,6 +186,7 @@ def capture_frames(sc, channel=1, trigger="PAL", wait=5.0, progress=None):
                 sc.cmd(":TRIGger:MODE FTRIG")
                 end = time.time() + wait
             time.sleep(0.1)
+        print("CAPTURED. The source is free again; now reading the samples from the scope.", flush=True)
         raw, meta = read_waveform(sc, channel, progress)
     finally:
         restore(sc, saved, level, mode, was)

@@ -3,7 +3,9 @@
 Block graphics are Unicode "sextants" (2 x 3 blocks): U+1FB00.. and, for separated ones, U+1CE51.. (Unicode 16).
 Few fonts have them, so the page draws the blocks itself and keeps the characters for copying.
 """
+import base64
 import html
+import pathlib
 import unicodedata
 
 # the 13 places that depend on the page's language: header bits C12 C13 C14, table for western Europe
@@ -129,12 +131,15 @@ def pages(items):
 
 
 CSS = """.tt{display:flex;flex-wrap:wrap;gap:20px 28px;margin:12px 0}.tt figure{margin:0;overflow-x:auto}.tt figcaption{color:var(--ink2);font-size:13px;margin-bottom:4px}
-.pg{background:#000;padding:9px 10px;width:420px;font:16px/18px ui-monospace,Consolas,"DejaVu Sans Mono",monospace;color:#fff}
-.pg div{height:18px;white-space:pre;display:flex}.pg .no{background:repeating-linear-gradient(135deg,#1c1c1c 0 5px,#000 5px 10px)}
-.pg b{font-weight:400;display:block;width:10px;height:18px;overflow:hidden;text-align:center;background-color:var(--b);color:var(--f)}
+.pg{background:#000;padding:9px 10px;width:500px;font:20px/20px Teletext,ui-monospace,Consolas,"DejaVu Sans Mono",monospace;color:#fff}
+.pg div{height:20px;white-space:pre;display:flex}.pg .no{background:repeating-linear-gradient(135deg,#1c1c1c 0 5px,#000 5px 10px)}
+.pg b{font-weight:400;display:block;width:12px;height:20px;overflow:hidden;text-align:center;background-color:var(--b);color:var(--f)}
 .pg .x{color:transparent}.pg .t b{transform:scaleY(2);transform-origin:top;position:relative;z-index:1}.pg .h b{opacity:.45}
 @keyframes tt{50%{color:var(--b)}}@media(prefers-reduced-motion:no-preference){.pg .w b:not(.x){animation:tt 1.2s steps(1) infinite}}
 """
+# teletext.woff2: the characters teletext uses, cut from Bedstead 3.261 (https://bjh21.me.uk/bedstead/), a font drawn
+# after the SAA5050 teletext chip. Its characters are 6 x 10 dots, here 12 x 20 pixels.
+FONT = pathlib.Path(__file__).with_name("teletext.woff2")
 RGB = ["#000", "#f00", "#0f0", "#ff0", "#00f", "#f0f", "#0ff", "#fff"]
 
 
@@ -157,17 +162,21 @@ def to_html(pp):
                     used.add(c["block"])
                     s += f'<b class="x {"s" if c["block"][1] else "m"}{c["block"][0]}">{c["ch"]}</b>'
                 else:
-                    s += f"<b>{html.escape(c['ch'])}</b>"
+                    s += f"<b>{html.escape(c['ch'].replace(chr(0x2015), chr(0x2014)))}</b>"     # the font's long dash
             h.append(f"<div>{s}</span></div>")
         body.append(f'<figure><figcaption>{html.escape(title[0].upper() + title[1:])}: {len(rows)} of 25 rows</figcaption>'
                     f'<div class="pg" role="img" aria-label="Teletext {html.escape(title)}">{"".join(h)}</div></figure>')
-    css = CSS + ".pg span{display:flex}" + "".join(f".f{i}{{--f:{c}}}.b{i}{{--b:{c}}}" for i, c in enumerate(RGB))
+    css = ""
+    if pp and FONT.exists():
+        css = ("@font-face{font-family:Teletext;src:url(data:font/woff2;base64," + base64.b64encode(FONT.read_bytes()).decode()
+               + ") format('woff2')}\n")
+    css += CSS + ".pg span{display:flex}" + "".join(f".f{i}{{--f:{c}}}.b{i}{{--b:{c}}}" for i, c in enumerate(RGB))
     for n, sep in sorted(used):
-        at = [(i % 2 * 5, i // 2 * 6) for i in range(6) if n >> i & 1]
-        o, w, t = (1, 4, 5) if sep else (0, 5, 6)      # separated blocks leave a gap at the left and below
+        at = [(i % 2 * 6, (0, 6, 14)[i // 2], (6, 8, 6)[i // 2]) for i in range(6) if n >> i & 1]     # 3 x 3, 4, 3 dots
+        gap = 2 * sep                                  # separated blocks leave a gap at the left and below
         css += (f".{'s' if sep else 'm'}{n}{{background-image:" + ",".join(["linear-gradient(var(--f),var(--f))"] * len(at))
-                + ";background-repeat:no-repeat;background-position:" + ",".join(f"{x + o}px {y}px" for x, y in at)
-                + f";background-size:{w}px {t}px}}")
+                + ";background-repeat:no-repeat;background-position:" + ",".join(f"{x + gap}px {y}px" for x, y, _ in at)
+                + ";background-size:" + ",".join(f"{6 - gap}px {h - gap}px" for _, _, h in at) + "}")
     return css, '<div class="tt">' + "".join(body) + "</div>"
 
 

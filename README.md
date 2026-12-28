@@ -1,6 +1,6 @@
 # sds800-composite-capture
 
-Version 1.0.1
+Version 1.1.0
 
 Records 200 ms of composite video with a Siglent SDS824X HD oscilloscope and shows what the source
 really sends: timing, levels, colour burst, interlace, which lines carry a picture and where on the
@@ -20,6 +20,10 @@ Further down the same page: any line by number (it starts from the one with the 
 picture and the numbers.
 
 ![Waveform of line 97 with its colour burst enlarged beside it, the decoded picture and the table of measurements](docs/line-and-numbers.png)
+
+The vectorscope of the same frame, and the 3 MHz stripes of the test card with the comb filter off and on:
+
+![Vectorscope with every dot in its own colour, and beside it fine stripes that are purple and green without the comb filter and black and white with it](docs/vectorscope.png)
 
 Teletext from a broadcaster, played by a test pattern generator and decoded from the composite signal:
 
@@ -88,6 +92,9 @@ high or low. Then:
 .venv/bin/python composite.py html captures/my-console.npz    # make the page again
 ```
 
+To catch a certain moment, add `--wait`: the scope is set up first, and the capture starts when you press Enter. The
+script says when the signal has been captured, and only then reads it from the scope.
+
 `capture` needs no trigger settings. `--trigger PAL` or `--trigger NTSC` starts at field 1, line 1; if that
 does not fire within 5 seconds the script captures anyway. `read` fetches what a stopped scope already
 holds; it needs a sample rate of 20 MSa/s or more and a record of several fields.
@@ -109,9 +116,19 @@ limit. It puts them back, reads them again and says so. The waveform that was on
 - The zoom beside the line (below it in a narrow window) enlarges the shaded part. Click or drag on the line to move it,
   or click on the picture. An orange box in the picture shows where it is.
   Close up, every dot is one sample as the scope took it.
-- The **Vectorscope** button by the line number shows the colours of that line or of the whole picture, with boxes where
-  75 % colour bars belong. Each line is turned by its own burst. If bars and burst are too strong or too weak by the same
-  amount, suspect the setup.
+- The **Vectorscope** button by the line number shows the colours of that line or of the whole picture, each dot in the
+  colour it stands for, with boxes where 75 % colour bars belong. Each line is turned by its own burst. If bars and burst
+  are too strong or too weak by the same amount, suspect the setup.
+- **Y** and **C** by the line number split the line into brightness and colour. **All lines** draws every line of the picture
+  on top of each other in bright green, in the zoom too, as a waveform monitor does, so one that goes too high or too low stands
+  out. The chosen line is dimmed behind them.
+- *Noise on sync* in the numbers is measured on the sync pulses, 20 MHz wide, and holds the scope's own noise too. Use it to
+  compare sources captured with the same setup, not as an absolute figure.
+- The **Comb filter** button changes the pictures and the vectorscope, never the numbers. With it on (the default), lines
+  are compared to tell colour from fine black and white detail. Off shows what a simple TV makes of the same signal: false
+  colour in fine stripes and on sharp edges. Some sources repeat the colour phase so that it cannot work. In PAL the
+  button is then called **PAL delay line** and averages the colour of neighbouring lines, as an ordinary PAL TV does, which
+  removes part of the false colour; in NTSC it is grey.
 - Burst level depends on the setup: a badly compensated probe, splitters or a poor cable can make burst and colour
   read wrong while sync looks nearly right. Adjust the probe on the scope's 1 kHz output and measure right across the
   75 ohm load. If every source shows the same error, it is the setup.
@@ -134,10 +151,13 @@ limit. It puts them back, reads them again and says so. The waveform that was on
 
 - Recognises PAL, PAL-N, PAL-M, PAL-60, NTSC and NTSC-4.43. NTSC-J is shown as NTSC: it differs only in
   the black level, 0 instead of 54 mV. SECAM is not decoded.
-- The colour decoder is simple: coloured fringes and dots at sharp edges come from it, not from the source.
+- The colour decoder is simple. Coloured fringes and dots at sharp edges come from it, not from the source, most of all
+  with the comb filter off.
 - The subcarrier is taken to be near a standard frequency.
 - Weak or badly distorted signals have had little testing.
-- VHS tape: timing, levels and colours work on the two captures tried, but teletext from the tape was not decoded.
+- VHS tape: tried with one recorder and one tape, playing, paused and rewinding. The lines are then followed from pulse to
+  pulse, as a TV does. The recorder's own vertical sync, one long pulse when paused or winding, is recognised and noted on
+  the page. Teletext from the tape was not decoded.
 - **Tested on simulated signals only,** never on a real source: Macrovision-type AGC pulses and inverted
   bursts (colour stripes), and scrambled pictures with inverted video. Teletext, closed captions, WSS, CGMS-A and a picture
   with its horizontal sync removed have been captured from real test pattern generators.
@@ -145,7 +165,8 @@ limit. It puts them back, reads them again and says so. The waveform that was on
 ## Tests
 
 No scope needed: `python test_analyse.py` checks the measurements on synthetic signals with known answers,
-`python test_vbi.py` the decoders and unusual signals, `python test_ttx.py` the teletext display, and
+`python test_vbi.py` the decoders and unusual signals, `python test_page.py` the colour decoder and its comb filter,
+`python test_ttx.py` the teletext display, `python test_tape.py` a video recorder that plays or rewinds, and
 `python test_scope.py` runs a capture against a simulated scope.
 `test_analyse.py` and `test_vbi.py` take a few minutes together; give case names to run only some, as in
 `python test_vbi.py teletext wss`.
@@ -157,3 +178,7 @@ The code and documentation of this project are released into the public domain u
 
 This does not cover the test card design or the Yle teletext shown in the example page and pictures, which stay with
 their owners. The teletext is there as a short, credited sample of what the decoder does.
+
+`teletext.woff2` holds the characters teletext uses from [Bedstead](https://bjh21.me.uk/bedstead/) 3.261, a font drawn
+after the SAA5050 teletext chip. Its author has released the new characters into the public domain and believes the chip's
+own to be so in the United Kingdom.

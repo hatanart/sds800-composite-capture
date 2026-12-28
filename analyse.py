@@ -219,6 +219,22 @@ def ranges(n):
     return ", ".join(out)
 
 
+def follow(fn, s0, stop, H):
+    """Line starts from s0 to stop, each from the sync pulse before it, as a TV follows a tape: fn are the
+    pulses of line width, H the line period, all in samples. Returns positions, and which are real pulses."""
+    at, real = [s0], [False]
+    for x in fn[np.searchsorted(fn, s0 + .1 * H):np.searchsorted(fn, stop - .25 * H)]:
+        gap = x - at[-1]
+        if gap < .8 * H:                                     # too early: noise, or a pulse in mid line
+            continue
+        for _ in range(max(1, int(round(gap / H))) - 1):     # lines without a pulse
+            at.append(at[-1] + H); real.append(False)
+        at.append(x); real.append(True)
+    while at[-1] + H < stop - .25 * H:
+        at.append(at[-1] + H); real.append(False)
+    return np.array(at), real
+
+
 def analyse(v, dt):
     """v in volts, dt in seconds. Returns a dict with everything measured, and a per-line table."""
     fs = 1e-6 / dt
@@ -254,6 +270,15 @@ def analyse(v, dt):
                 ok = abs((fn - fn[0]) / fs - k * H) < 3
                 if ok.sum() > 20:
                     H = float(np.polyfit(k[ok], fn[ok] / fs, 1)[0])
+    # A tape wanders: its lines do not stay on an even grid. When paused or winding, a VCR also makes a vertical
+    # sync of its own, one long pulse (so do some computers, with steady lines). Then the lines are followed from pulse to pulse.
+    loose = np.isfinite(H) and res.get("jitter_pp_ns", 0) > 1000
+    long_v = loose and bool(vs) and float(np.median(width[vs])) > 100
+    if loose:
+        H = float(np.mean(d[abs(d - np.median(d)) < 2]))
+        if len(vs) > 1 and not long_v:                       # within a field a tape runs a little fast or slow, and jumps
+            T = np.diff(fall[vs]) / fs                       # back where the heads switch: average over whole fields
+            H = float(np.median(T / (np.round(2 * T / H) / 2)))
     res["H_us"] = H
     # fields
     fields = []
@@ -265,7 +290,7 @@ def analyse(v, dt):
         nb = [width[b] for b in broad if 0 <= (fall[b] - t) / fs < 10 * H]
         at = (fall - t) / fs / H * 2                 # equalising pulses sit on the half lines around V
         eq = (width < 3.4) & (abs(at) < 20) & (abs(at - np.round(at)) < .04)
-        fields.append(dict(start=t, phase=ph, half=bool(.25 < ph < .75),
+        fields.append(dict(start=t, phase=ph, half=bool(.25 < ph < .75) and not long_v,
                            lines=(end - t) / fs / H if end is not None else None,
                            broad_count=len(nb), broad_us=float(np.median(nb)),
                            equalising=int(eq.sum()),
@@ -303,6 +328,10 @@ def analyse(v, dt):
             stop = use[q + 1]["start"] if q + 1 < len(use) else len(v)
             # a V start in the middle of the line keeps that line in this field
             k = 0
+            if loose:
+                f["at"], ok = follow(fn, s0, stop, H * fs)
+                L += [(q, n0 + k, x, y) for k, (x, y) in enumerate(zip(f["at"], ok))]
+                continue
             while s0 + k * H * fs < stop - .25 * H * fs:
                 p = s0 + k * H * fs
                 j = np.searchsorted(fl, p - 1.5 * fs)
@@ -320,7 +349,7 @@ def analyse(v, dt):
     wid = np.array([wmap.get(x, np.nan) for x in fa])
     usual = real & (wid > 3.4) & (wid < 7)
     lost = np.zeros(len(fa), bool)
-    if (~real).any() and usual.sum() > 10:
+    if (~real).any() and usual.sum() > 10 and not loose:
         # Lines without a sync pulse that are not part of vertical sync: place them between the
         # lines that have one
         HL = (H if np.isfinite(H) else 64) * fs
@@ -540,6 +569,7 @@ def analyse(v, dt):
         for z in (start, stop, peak, low, cmax, cmin):
             z[setup] = np.nan
     res["data"] = items
+    res["long_vsync_us"] = float(np.median([f["broad_us"] for f in fields])) if long_v else None
     signal(res, fld, num, lost, kind, items, z_burst, HH * fs, fa)
     if spike.any():
         res["notes"].append(f"thin spike at {at} us also on lines without picture: not counted as picture")
@@ -646,7 +676,11 @@ def signal(res, fld, num, lost, kind, items, z, HL, fa):
             res["inverted"] = [int(x) for x in n]
             notes.append(f"burst inverted (colour stripe type) on lines {ranges(n)}")
     lp = res.get("lines_per_field", [])
-    if len(lp) > 1 and np.ptp(lp) > 2:
+    if res["long_vsync_us"]:
+        ms = sorted({round(x * res["H_us"] / 1e3, 2) for x in lp})
+        notes.append(f"vertical sync is one long pulse, {res['long_vsync_us']:.0f} us, without the usual short ones: a VCR sends this when "
+                     "paused or winding" + (f". Fields are {ms[0]:.2f}" + (f" to {ms[-1]:.2f}" if ms[-1] > ms[0] else "") + " ms long" if ms else ""))
+    elif len(lp) > 1 and np.ptp(lp) > 2:
         warn.append(f"field lengths disagree ({min(lp):.1f} to {max(lp):.1f} lines): sync was not found reliably")
     elif lp and not 230 < np.median(lp) < 340:
         warn.append(f"{np.median(lp):.0f} lines per field is not a TV signal, or sync was not found reliably")
@@ -705,4 +739,7 @@ def checks(r):
                     "HIGH" if w > 1.05 * S["white"] else ""))
         out.append(("darkest luma", f"{r['luma_min_mV']:.0f} mV", "0" if r["standard"] == "625/50" else "0, or 54 with setup",
                     "BELOW BLANKING" if r["luma_min_mV"] < -20 else ""))
+    if r["noise_mV_rms"] > 0:                    # on the sync tip, 20 MHz wide, the scope's own noise included
+        out.append(("noise on sync", f"{r['noise_mV_rms']:.1f} mV rms", "",
+                    f"{20 * np.log10(S['white'] / r['noise_mV_rms']):.0f} dB below white"))
     return out

@@ -46,6 +46,9 @@ def main():
                    row(1, 2, [68] * 40)])
     want("pages", [(t, sorted(x)) for t, x in p], [("magazine 1, page number not captured", [5]), ("page 100, subcode 0000", [0, 1, 2])])
     want("under double height", p[1][1][2][5]["ch"], " ")
+    css = ttx.to_html([("x", {1: ttx.cells([0x11, 0x7F])})])[0]
+    want("font", (ttx.FONT.read_bytes()[:4], css.count("@font-face"), "@font-face" in ttx.to_html([])[0]), (b"wOF2", 1, False))
+    want("block dots", "background-size:6px 6px,6px 6px,6px 8px,6px 8px,6px 6px,6px 6px" in css, True)
     want("html escapes", "<b>&lt;</b>" in ttx.to_html([("x", {1: ttx.cells([60])})])[1], True)
     print("teletext display", "FAIL: " + "; ".join(bad) if bad else "ok")
     return not bad

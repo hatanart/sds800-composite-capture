@@ -8,16 +8,18 @@ FS = 50.0
 
 def synth(kind, noise=.003, seed=1, pre=None, post=None):
     """pre, post: functions (v, x, n, ln) that change the signal before and after band limiting.
-    kind: pal-i, ntsc-i, nes-ntsc (262 lines, 227 1/3 cycles), pal-p (312 lines)"""
+    kind: pal-i, ntsc-i, nes-ntsc (262 lines, 227 1/3 cycles), pal-p (312 lines),
+    pal-menu-p (as pal-p, 283.5 cycles: a VCR's menu)"""
     P = dict(H=64.0, f=4.43361875, n=625, sy=4.7, bs=5.6, bc=10, ba=.15, a=(10.5, 62.5), pal=True, first=(23, 336), count=287)
-    if kind == "pal-p": P.update(n=312, first=(40,), count=240)
+    if kind in ("pal-p", "pal-menu-p"): P.update(n=312, first=(40,), count=240)
+    if kind == "pal-menu-p": P.update(H=283.5 / P["f"])
     if kind == "ntsc-i": P.update(H=63.5556, f=3.579545, n=525, bs=5.3, bc=9, ba=.143, a=(9.4, 62.0), pal=False, first=(21, 284), count=240)
     if kind == "nes-ntsc": P.update(H=227.3333333 / 3.579545, f=3.579545, n=262, bs=5.0, bc=10, ba=.2, a=(12.0, 60.0), pal=False, first=(22,), count=240)
     if kind == "pal-n-i": P.update(f=3.58205625, bc=9)
     if kind == "pal-60-i": P.update(H=63.5556, n=525, a=(9.4, 62.0), first=(21, 284), count=240)
     if kind == "pal-m-i": P.update(H=227.25 / 3.575611, f=3.575611, n=525, bs=5.8, bc=9, ba=.143, a=(9.4, 62.0), first=(21, 284), count=240)
     if kind == "ntsc-443-i": P.update(H=63.5556, f=4.43361875, n=525, bs=5.3, ba=.143, a=(9.4, 62.0), pal=False, first=(21, 284), count=240)
-    P["name"] = {"nes-ntsc": "NTSC", "pal-p": "PAL"}.get(kind, kind[:-2].upper().replace("443", "4.43"))
+    P["name"] = {"nes-ntsc": "NTSC", "pal-p": "PAL", "pal-menu-p": "PAL"}.get(kind, kind[:-2].upper().replace("443", "4.43"))
     old = P["H"] > 63.8                              # 625-line type sync
     H, inter = P["H"], kind.endswith("-i")
     N = int(170e3 * FS); t = np.arange(N) / FS

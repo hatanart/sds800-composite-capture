@@ -203,6 +203,21 @@ def save(name, raw, meta, args):
     return path
 
 
+def wait_enter():
+    """Hold the capture until Enter. Keys pressed while the scope was being set up do not count."""
+    try:
+        import termios
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    except (ImportError, OSError, ValueError):
+        pass
+    except Exception as e:                       # termios.error: the input is not a terminal
+        if type(e).__name__ != "error":
+            raise
+    print("Scope ready. Press Enter at the moment to capture (Ctrl-C stops).", flush=True)
+    if not sys.stdin.readline():
+        raise KeyboardInterrupt
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"{NAME} {VERSION}")
@@ -221,6 +236,7 @@ def main():
         p.add_argument("--force", action="store_true")
         if c == "capture":
             p.add_argument("--trigger", choices=("PAL", "NTSC", "free"), default="free")
+            p.add_argument("--wait", action="store_true", help="set the scope up, then capture when you press Enter")
     p = sub.add_parser("report"); p.add_argument("files", nargs="+")
     p = sub.add_parser("html"); p.add_argument("files", nargs="+")
     p = sub.add_parser("table"); p.add_argument("files", nargs="+")
@@ -248,11 +264,13 @@ def main():
                       "scope's own screen, and that your settings come back.")
             prog = lambda g, t: print(f"  {g / 1e6:.1f} of {t / 1e6:.1f} Mpts", flush=True)
             if a.what == "capture":
-                raw, meta = scope.capture_frames(sc, a.channel, a.trigger, progress=prog)
+                raw, meta = scope.capture_frames(sc, a.channel, a.trigger, progress=prog, ready=wait_enter if a.wait else None)
             else:
                 if sc.ask(":TRIGger:STATus?").lower() != "stop":
                     sys.exit("the scope is running: stop it first")
                 raw, meta = scope.read_waveform(sc, a.channel, prog)
+        except KeyboardInterrupt:
+            sys.exit("\nstopped: nothing saved")
         finally:
             sc.close()
         meta.update(model=model, firmware=firmware, version=VERSION)

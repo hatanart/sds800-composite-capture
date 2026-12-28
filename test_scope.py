@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 import numpy as np
 
@@ -65,15 +66,24 @@ class FakeScope:
         return None
 
 
-def run(model, trigger):
+def run(model, trigger, wait=False):
     v, _, _ = test_analyse.synth("nes-ntsc")
     codes = (np.round((v / PROBE + OFFSET) * CPD / GAIN / 16) * 16).astype("<i2")
     s = FakeScope(codes, model)
     with tempfile.TemporaryDirectory() as d:
-        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "composite.py"),
-                            "capture", "x", "--host", "127.0.0.1", "--port", str(s.port), "--dir", d,
-                            "--trigger", trigger], capture_output=True, text=True, timeout=60)
+        cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "composite.py"), "capture", "x",
+               "--host", "127.0.0.1", "--port", str(s.port), "--dir", d, "--trigger", trigger] + ["--wait"] * wait
+        q = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        early, head = False, ""
+        if wait:                                 # nothing may be captured before Enter
+            while "Press Enter" not in head and (t := q.stdout.readline()): head += t
+            time.sleep(1)
+            early = s.stopped or s.set[":TRIGger:MODE"] == "SINGle"
+        out, err = q.communicate("\n" if wait else None, timeout=60)
+        p = subprocess.CompletedProcess(cmd, q.returncode, head + out, err)
         bad = [] if p.returncode == 0 else [p.stderr[-600:]]
+        if early: bad.append("captured before Enter")
+        if not 0 <= p.stdout.find("Capturing now") < p.stdout.find("CAPTURED") < p.stdout.find(" Mpts"): bad.append("messages")
         if not bad:
             z = np.load(os.path.join(d, "x.npz")); m = json.loads(str(z["meta"]))
             if len(z["raw"]) != len(codes) or (z["raw"] != codes).any(): bad.append("samples differ")
@@ -86,7 +96,7 @@ def run(model, trigger):
         left = {k: (START[k], s.set[k]) for k in START if s.set[k] != START[k]}
         if left: bad.append(f"left changed: {left}")
         if ("WARNING: only tested" in p.stdout) != (model != "SDS824X HD"): bad.append("model warning")
-    print(model, trigger, "FAIL: " + "; ".join(bad) if bad else "ok")
+    print(model, trigger, "wait" * wait, "FAIL: " + "; ".join(bad) if bad else "ok")
     return not bad
 
 
@@ -111,4 +121,5 @@ if __name__ == "__main__":
     readme = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md")).read()
     same = f"\nVersion {VERSION}\n" in readme
     print("README version", "ok" if same else f"FAIL: not {VERSION}")
-    sys.exit(0 if all([same, no_video(), run("SDS824X HD", "free"), run("SDS1104X HD", "NTSC")]) else 1)
+    sys.exit(0 if all([same, no_video(), run("SDS824X HD", "free"), run("SDS1104X HD", "NTSC"),
+                             run("SDS824X HD", "free", wait=True)]) else 1)
