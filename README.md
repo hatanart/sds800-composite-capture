@@ -1,6 +1,6 @@
 # sds800-composite-capture
 
-Version 1.1.1
+Version 1.2.0
 
 Records 200 ms of composite video with a Siglent SDS824X HD oscilloscope and shows what the source
 really sends: timing, levels, colour burst, interlace, which lines carry a picture and where on the
@@ -15,6 +15,8 @@ For every capture you get
   a vectorscope, the decoded colour picture and the same numbers. One file, works offline.
 - data carried in the signal, decoded roughly: teletext, closed captions, widescreen signalling (WSS), VPS, PDC and CGMS-A
 - the raw samples (`.npz`), so everything can be calculated again later
+
+There is also a [live view](#live-view): the whole frame in a window, about once a second.
 
 Further down the same page: any line by number (it starts from the one with the most colour changes), the decoded
 picture and the numbers.
@@ -91,6 +93,9 @@ probe. A wrong factor makes every level ten times too high or low. Then:
 .venv/bin/python composite.py html captures/my-console.npz    # make the page again
 ```
 
+A capture is 0.2 seconds long. Data that is sent only now and then can fall outside it: PDC comes about once a second, so
+about one capture in five has it. Capture again until it turns up. VPS and WSS are in every frame.
+
 To catch a certain moment, add `--wait`: the scope is set up first, and the capture starts when you press Enter. The
 script says when the signal has been captured, and only then reads it from the scope.
 
@@ -101,6 +106,32 @@ what a stopped scope already holds; it needs a sample rate of 20 MSa/s or more a
 **`capture` changes scope settings for a few seconds:** time base, memory depth, trigger, and the channel's V/div,
 offset, bandwidth limit and on/off. It puts them back, reads them again and says so. The waveform that was on the
 screen is lost.
+
+## Live view
+
+```
+.venv/bin/python composite.py live
+```
+
+A window with the whole frame, sync, blanking and burst included, about once or twice a second, and the main numbers below
+it. For a quick look at what a source sends, before a full capture.
+
+<img src="docs/live.png" width="720" alt="Live view of a PAL test card, with sync and burst at the left, and vertical sync and teletext lines at the top">
+
+`space` holds the picture, `s` makes a full capture and goes on, `p` saves the picture, `q` quits. Captures and pictures go to
+`captures/`, or where `--dir` says.
+
+- It needs a desktop and Tk. Python often comes without Tk on Linux; on Debian, Ubuntu and Mint: `sudo apt install python3-tk`.
+  Everything else works without a desktop, over SSH for example.
+- **Lines from two neighbouring frames can be mixed** when the source is interlaced and the picture moves. A frame counter can then
+  show two numbers on top of each other: the picture is put together from 41 ms of signal that starts anywhere. `capture` shows one true frame.
+- The picture looks a little pale on purpose: brightness is raised so that sync is black and blanking is dark grey.
+- Levels are rough (8 bits), and the colours come from a simple decoder without a comb filter. Use a full capture to measure.
+- Tapes are followed line by line.
+- **The scope has the live view's settings for as long as it runs:** the same ones that `capture` changes, except the trigger type. They are
+  saved to `scope-settings.json` first, and put back and checked when you quit. If the program was killed or the connection
+  broke, put them back with `composite.py live --restore`.
+- Tested on Linux only, with the same scope as the rest.
 
 ## Reading the numbers
 
@@ -121,7 +152,9 @@ screen is lost.
   are too strong or too weak by the same amount, suspect the setup.
 - **Y** and **C** by the line number split the line into brightness and colour. **All lines** draws every line of the picture
   on top of each other in bright green, in the zoom too, as a waveform monitor does, so one that goes too high or too low stands
-  out. The chosen line is dimmed behind them.
+  out. The chosen line is dimmed behind them. **Nearby lines** draws only the 8 nearest lines of the same field, which shows how
+  the burst changes from line to line. With all lines, a standard PAL burst fills every angle: its colour frequency is 25 Hz
+  higher on purpose, so the phase moves on by 0.6° a line. A home computer without that offset shows two clean waves.
 - *Noise on sync* in the numbers is measured on the sync pulses, 20 MHz wide, and holds the scope's own noise too. Use it to
   compare sources captured with the same setup, not as an absolute figure.
 - The **Comb filter** button changes the pictures and the vectorscope, never the numbers. With it on (the default), lines
@@ -167,7 +200,7 @@ screen is lost.
 No scope needed: `python test_analyse.py` checks the measurements on synthetic signals with known answers,
 `python test_vbi.py` the decoders and unusual signals, `python test_page.py` the colour decoder and its comb filter,
 `python test_ttx.py` the teletext display, `python test_tape.py` a video recorder that plays or rewinds, and
-`python test_scope.py` runs a capture against a simulated scope.
+`python test_scope.py` and `python test_live.py` run a capture and the live view against a simulated scope.
 `test_analyse.py` and `test_vbi.py` take a few minutes together; give case names to run only some, as in
 `python test_vbi.py teletext wss`.
 

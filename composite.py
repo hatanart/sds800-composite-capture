@@ -2,6 +2,7 @@
 """Capture composite video with a Siglent SDS824X HD and report timing, levels and picture position.
 
   composite.py capture nes-pal --trigger PAL     set up scope, capture 200 ms, restore, report
+  composite.py live                              the picture in a window, about once a second
   composite.py read nes-pal                      read what a stopped scope already holds
   composite.py report captures/nes-pal.npz       report again (also takes a scope CSV)
   composite.py html captures/nes-pal.npz         page with the whole frame, waveforms and numbers
@@ -245,6 +246,13 @@ def main():
         if c == "capture":
             p.add_argument("--trigger", choices=("PAL", "NTSC", "free"), default="free")
             p.add_argument("--wait", action="store_true", help="set the scope up, then capture when you press Enter")
+    p = sub.add_parser("live", help="the picture in a window, about once a second",
+                       description="space: hold the picture, s: full capture, p: save the picture, q: quit")
+    p.add_argument("--host", default=conf.get("host"), help="scope address (or set it in settings.json)")
+    p.add_argument("--port", type=int, default=5025)
+    p.add_argument("--channel", type=int, default=1)
+    p.add_argument("--dir", default="captures", help="where s and p save")
+    p.add_argument("--restore", action="store_true", help="put back the scope's settings after a live view that did not end well")
     p = sub.add_parser("report"); p.add_argument("files", nargs="+")
     p = sub.add_parser("html"); p.add_argument("files", nargs="+")
     p = sub.add_parser("table"); p.add_argument("files", nargs="+")
@@ -254,11 +262,17 @@ def main():
     missing = [f for f in getattr(a, "files", [getattr(a, "file", None)]) if f and not os.path.isfile(f)]
     if missing:
         sys.exit("file not found: " + ", ".join(missing))
+    if a.what in ("capture", "read", "live") and not a.host:
+        sys.exit('give the scope\'s address with --host, or put {"host": "..."} in settings.json')
+    if a.what == "live":
+        import live
+        try:
+            sys.exit(live.run(a))
+        except OSError as e:
+            sys.exit(f"no connection to the scope at {a.host}: {e}")
     if a.what in ("capture", "read"):
         if os.path.exists(os.path.join(a.dir, a.name + ".npz")) and not a.force:
             sys.exit("that name is already captured: use another name or --force")
-        if not a.host:
-            sys.exit('give the scope\'s address with --host, or put {"host": "..."} in settings.json')
         try:
             sc = scope.Scope(a.host, a.port)
         except OSError as e:
